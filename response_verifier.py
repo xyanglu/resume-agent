@@ -79,7 +79,14 @@ def verify_qa_response(
     )
 
     try:
-        parsed = _parse_json_response(_content_from_response(verifier.invoke(prompt)))
+        # One retry: the judge occasionally returns empty content (reasoning used the
+        # whole token budget) or truncates mid-JSON. A stricter instruction fixes both
+        # far more often than it costs, and a retry is cheap next to a blank verdict.
+        try:
+            parsed = _parse_json_response(_content_from_response(verifier.invoke(prompt)))
+        except Exception:
+            strict = prompt + "\n\nReturn ONLY the JSON object. No prose, no markdown fences."
+            parsed = _parse_json_response(_content_from_response(verifier.invoke(strict)))
         verdict = parsed.get("verdict")
         issues = parsed.get("issues", [])
         reason = parsed.get("reason", "")
@@ -109,3 +116,48 @@ def verify_qa_response(
             "reason": "The unverified draft was withheld.",
             "final_response": UNVERIFIED_RESPONSE,
         }
+
+# --- Verifier context trimming -------------------------------------------------
+# The verifier used to receive the entire résumé (about 7k characters) on every
+# answer, which made each check a full-size second request and roughly doubled
+# end-to-end latency. What the verifier actually needs is the evidence for the
+# claims in THIS answer, so we send the lines that share vocabulary with the
+# question and the draft, plus a floor of one line per section.
+
+_STOP = set("""a an the and or but if of to in on for with without at by from as is are was were be been being
+this that these those it its he she they them his her their you your i we our not no do does did have has had
+can could would should will may might must about into over under more most other some any all than then
+what which who whom how why when where there here also just only very much many""".split())
+
+
+def _tokens(text: str) -> set[str]:
+    import re as _re
+    return {t for t in _re.findall(r"[a-z0-9+#.]{3,}", text.lower()) if t not in _STOP}
+
+
+def build_verification_context(question: str, draft_response: str, source_resume: str, limit_chars: int = 1800) -> str:
+    """Return the résumé lines that could support claims in this answer."""
+    if not source_resume.strip():
+        return source_resume
+    wanted = _tokens(question) | _tokens(draft_response)
+    lines = [ln.strip() for ln in source_resume.splitlines() if ln.strip()]
+    scored = []
+    for idx, line in enumerate(lines):
+        overlap = len(wanted & _tokens(line))
+        # headings and section starts get a small prior so the shape stays legible
+        if len(line) < 60 and overlap > 0:
+            overlap += 1
+        scored.append((overlap, idx, line))
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    picked, size = [], 0
+    for overlap, idx, line in scored:
+        if overlap == 0 and picked:
+            continue
+        if size + len(line) + 1 > limit_chars:
+            continue
+        picked.append((idx, line))
+        size += len(line) + 1
+    if len(picked) < 4:  # not enough signal: fall back to the whole résumé
+        return source_resume
+    picked.sort(key=lambda t: t[0])
+    return "\n".join(line for _, line in picked)

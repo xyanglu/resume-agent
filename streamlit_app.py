@@ -64,8 +64,8 @@ st.markdown(DARK_CSS, unsafe_allow_html=True)
 
 MAX_QUERIES = int(os.environ.get("MAX_QUERIES", "5"))
 RESUME_SOURCE_URL_ENV = "RESUME_URL"
-OWNER_HASH = "d4c5627c"
 
+import answer_cache
 from jd_skills import extract_jd_skills, skill_in_text
 from session_log import append_turn, is_internal, owners_from_env
 
@@ -161,7 +161,7 @@ def get_secret(key, default=None):
     except (KeyError, AttributeError):
         return os.getenv(key, default)
 
-def get_llm(temperature=0.7):
+def get_llm(temperature=0.7, max_tokens=None):
     """OpenRouter first (verified working), Z.ai as fallback.
 
     Two fixes worth knowing: the old Z.ai base URL (api.zai.chat) does not
@@ -175,13 +175,17 @@ def get_llm(temperature=0.7):
             api_key=oc_key,
             base_url="https://opencode.ai/zen/go/v1",
             temperature=temperature,
-            max_tokens=2500,
+            max_tokens=max_tokens or 2500,
             default_headers={"x-opencode-session": str(uuid.uuid4()), "User-Agent": "opencode/1.0"},
         )
     or_key = get_secret("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY")
     if or_key:
         model = get_secret("MODEL_NAME") or os.getenv("RESUME_AGENT_MODEL") or "deepseek/deepseek-chat"
-        return ChatOpenAI(model=model, api_key=or_key, base_url="https://openrouter.ai/api/v1", temperature=temperature)
+        # max_tokens matters for billing: without it the request reserves the model maximum
+        # (131072 on deepseek-chat), and OpenRouter rejects it with 402 when the balance cannot
+        # cover that reservation, even though the actual answer is a few hundred tokens.
+        return ChatOpenAI(model=model, api_key=or_key, base_url="https://openrouter.ai/api/v1",
+                          temperature=temperature, max_tokens=max_tokens or 1500)
     zai_key = get_secret("ZAI_API_KEY") or os.getenv("ZAI_API_KEY")
     if zai_key:
         return ChatOpenAI(model="glm-4.6", api_key=zai_key, base_url="https://api.z.ai/api/paas/v4", temperature=temperature)
@@ -426,6 +430,7 @@ def log_turn(question, answer, jd_entry, verdict, elapsed_ms):
         "jd_title": (jd_entry or {}).get("title", ""),
         "jd_company": (jd_entry or {}).get("company", ""),
         "jd_chars": len(((jd_entry or {}).get("description") or "")),
+        "jd_description": ((jd_entry or {}).get("description") or "")[:6000],
         "question": question[:2000],
         "answer": answer[:6000],
         "verdict": verdict,
@@ -453,18 +458,39 @@ def log_access_request(email, jd_text="", token=""):
     except Exception:
         return False
 
+def read_jsonl_tail(path, n=20):
+    """Last n parsed rows from a JSONL file. Never raises."""
+    try:
+        lines = path.read_text().splitlines()[-n:]
+    except Exception:
+        return []
+    out = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            continue
+    return out
+
+
 def main():
-    # Access gate: require valid ?j= or ?owner=true or ?override=hash
+    # Access gate: valid invite token ?j=, ?owner=true for the UI, or the server-side ?admin= key
     query_params = st.query_params
     j_param = query_params.get("j")
     is_owner = query_params.get("owner") == "true"
-    is_overridden = query_params.get("override") == OWNER_HASH
+    # Server-side admin key unlocks the activity panel. Never ?owner=true: that param is public
+    # and the panel shows visitor emails and pasted JDs.
+    _admin_key = os.environ.get("ADMIN_KEY", "")
+    admin_ok = bool(_admin_key) and query_params.get("admin") == _admin_key
     jobs_db = load_jobs_db()
     has_valid_job = j_param in jobs_db if j_param else False
 
     # No token match: fall through to the generic public view (box always available).
     # Access request gate: recruiter links and owner skip it.
-    if not (has_valid_job or is_owner or is_overridden):
+    if not (has_valid_job or is_owner or admin_ok):
         if not st.session_state.get("unlocked"):
             st.markdown('<div class="welcome-banner"><h3>Yang Lu, Resume Assistant</h3><p>Request access to ask questions about Yang background, or paste a job description for a fit review.</p></div>', unsafe_allow_html=True)
             with st.form("access_request_form"):
@@ -493,7 +519,7 @@ def main():
         st.session_state.acct_key = account_key(
             st.session_state.get("requester_email", ""),
             j_param or "",
-            bool(is_owner or is_overridden),
+            bool(is_owner or admin_ok),
         )
     if "query_count" not in st.session_state:
         st.session_state.query_count = 0
@@ -541,8 +567,29 @@ def main():
     if jd_entry is None and "jd_entry" in st.session_state:
         jd_entry = st.session_state.jd_entry
 
-    if is_owner or is_overridden:
+    if is_owner:
         st.session_state.bypass_prompt = True
+
+    # Visitor activity panel: gated by a server-side key, never by ?owner=true, because the
+    # panel shows visitor emails and their pasted JDs. No key set = panel never renders.
+    if admin_ok:
+        with st.sidebar.expander("Owner: recent activity", expanded=True):
+            try:
+                import session_log as _sl
+                _sess = _sl.read_turns()[-8:][::-1]
+                _reqs = read_jsonl_tail(ACCESS_LOG, 8)[::-1]
+                st.caption(f"Access requests ({len(_reqs)} newest)")
+                for _r in _reqs:
+                    st.markdown(f"**{_r.get('email','')}** · {_r.get('ts','')} · {_r.get('jd_chars',0)} JD chars")
+                    if _r.get("jd_excerpt"):
+                        st.code(_r["jd_excerpt"][:600], language="text")
+                st.divider()
+                st.caption(f"Turns ({len(_sess)} newest)")
+                for _t in _sess:
+                    st.markdown(f"**{_t.get('email') or 'visitor'}** · {_t.get('ts','')} · {_t.get('jd_company') or 'no JD'}")
+                    st.code((_t.get("jd_description") or "no JD text")[:800], language="text")
+            except Exception as _e:
+                st.caption(f"activity unavailable: {_e}")
 
     # JD prompt for owners
     if jd_entry is None and not st.session_state.get("bypass_prompt"):
@@ -689,43 +736,62 @@ def main():
         else:
             system_text = SYSTEM_GENERIC.format(context=context, risk_notes=risk_notes)
 
+        # Cache: repeats are served from SQLite, no generation and no verification.
+        # Question-only, so a JD-attached answer is never served from cache.
+        _fp = answer_cache.fingerprint(context)
+        cached = None if jd_entry else answer_cache.get(user_input, _fp)
+        if cached:
+            st.markdown(cached)
+            st.session_state.messages.append(AIMessage(content=cached))
+            log_turn(user_input, cached, jd_entry, "cache", 0)
+            st.session_state.query_count += 1
+            if acct != "OWNER":
+                _c = load_query_counts()
+                _c[acct] = _c.get(acct, 0) + 1
+                save_query_counts(_c)
+            st.rerun()
         llm = get_llm(temperature=0.5)
         prompt_messages = [HumanMessage(content=system_text)]
         history = st.session_state.messages[-8:]
         prompt_messages.extend(history)
         verdict = "off"
+        answer = ""
         started_at = time.time()
         with st.chat_message("assistant"):
-            with st.spinner("Thinking..."):
-                try:
-                    response = llm.invoke(prompt_messages)
-                    answer = response.content
-                    ctx = st.session_state.get("role_context", {})
-                    if ctx:
-                        from resume_audit import filter_response
-                        filtered = filter_response(answer, ctx)
-                        if filtered and filtered != answer:
-                            answer = filtered
-                    if ENABLE_VERIFIER:
-                        # Second pass: every factual claim is checked against the resume before
-                        # the answer is shown. If the verifier itself fails, the draft is kept
-                        # and the turn logs verdict=error, so a flaky judge cannot blank a
-                        # good answer.
-                        try:
-                            from response_verifier import verify_qa_response
-                            check = verify_qa_response(
-                                user_input, answer, context, get_llm(temperature=0)
-                            )
-                            verdict = check.get("verdict", "error")
-                            if verdict == "revise" and check.get("final_response"):
-                                answer = check["final_response"]
-                        except Exception:
-                            verdict = "error"
-                except Exception as e:
-                    answer = f"Error: {e}"
-                    verdict = "gen_error"
+            # Stream first, verify second: the reader sees words in about a second
+            # instead of waiting for generation plus a verification pass.
+            try:
+                answer = st.write_stream(llm.stream(prompt_messages)) or ""
+                if not isinstance(answer, str):
+                    answer = "".join(str(part) for part in answer)
+            except Exception as e:
+                answer = f"Error: {e}"
+                verdict = "gen_error"
+                st.markdown(answer)
+            if verdict != "gen_error":
+                ctx_role = st.session_state.get("role_context", {})
+                if ctx_role:
+                    from resume_audit import filter_response
+                    filtered = filter_response(answer, ctx_role)
+                    if filtered and filtered != answer:
+                        answer = filtered
+                        st.markdown(answer)
+                if ENABLE_VERIFIER and answer.strip():
+                    # Verification now runs on the evidence for this answer rather than
+                    # the whole resume, which is both faster and a smaller request.
+                    try:
+                        from response_verifier import verify_qa_response, build_verification_context
+                        evidence = build_verification_context(user_input, answer, context)
+                        check = verify_qa_response(user_input, answer, evidence, get_llm(temperature=0, max_tokens=4000))
+                        verdict = check.get("verdict", "error")
+                        if verdict == "revise" and check.get("final_response"):
+                            answer = check["final_response"]
+                            st.markdown("---\n**Corrected:** " + answer)
+                        if verdict == "pass":
+                            answer_cache.put(user_input, answer, verdict, _fp)
+                    except Exception:
+                        verdict = "error"
             elapsed_ms = int((time.time() - started_at) * 1000)
-            st.markdown(answer)
         st.session_state.messages.append(AIMessage(content=answer))
         log_turn(user_input, answer, jd_entry, verdict, elapsed_ms)
         st.session_state.query_count += 1

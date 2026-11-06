@@ -124,6 +124,9 @@ def render_digest(sess: dict[str, Any]) -> tuple[str, str]:
         "Transcript",
         "-" * 40,
     ]
+    jd_body = (first.get("jd_description") or "").strip()
+    if jd_body:
+        lines += ["", "Job description as pasted", "-" * 40, jd_body[:6000], ""]
     for i, t in enumerate(turns, 1):
         lines += [f"[{i}] {t.get('ts','')}  verdict={t.get('verdict','?')}  {t.get('elapsed_ms','?')}ms",
                   f"Q: {t.get('question','')}",

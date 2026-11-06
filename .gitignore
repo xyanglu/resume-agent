@@ -6,3 +6,6 @@ __pycache__/
 *.archived-*
 *bak_2026*
 .streamlit/secrets.toml
+answer_cache.db
+answer_cache.db-journal
+tools/loadtest-*.json

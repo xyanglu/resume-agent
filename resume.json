@@ -97,10 +97,11 @@
   },
   {
    "title": "Resume Agent (public chat agent over my own resume)",
-   "subtitle": "Streamlit, LangChain, Chroma, OpenRouter, Cloudflare Tunnel",
+   "subtitle": "Streamlit, LangChain, Chroma, OpenCode Go, Cloudflare Tunnel",
    "bullets": [
     "Public chat agent that answers questions about my experience from a structured source: Chroma retrieval over the resume, with a response verifier that grounds each answer before it is shown.",
-    "Deployed at yangresume.work behind a Cloudflare Tunnel, with per-minute uptime probes across the stack and event-level analytics (session, event type, verification status) plus a per-session query cap."
+    "Deployed at yangresume.work behind a Cloudflare Tunnel, with per-minute uptime probes across the stack and event-level analytics (session, event type, verification status) plus a per-session query cap.",
+    "Load tested the answer path at 20 concurrent requests: zero errors, p95 latency 10.3s, 1.7 answers per second, about 1,600 prompt tokens per answer."
    ]
   }
  ],
