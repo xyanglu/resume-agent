@@ -8,6 +8,7 @@ import os
 import re
 import json
 import hashlib
+import time
 import uuid
 from pathlib import Path
 from datetime import datetime
@@ -66,6 +67,15 @@ RESUME_SOURCE_URL_ENV = "RESUME_URL"
 OWNER_HASH = "d4c5627c"
 
 from jd_skills import extract_jd_skills, skill_in_text
+from session_log import append_turn, is_internal, owners_from_env
+
+# Owner addresses come from the environment (the launchd plist), never from this file: CI
+# fails the build on any hardcoded address. An owner account is uncapped and its turns are
+# flagged internal, so test sessions stay out of the digest and the tallies.
+OWNER_EMAILS = owners_from_env()
+# Second-pass verification of every generated claim. Off by default so the app still answers
+# when the judge model is rate limited; the plist turns it on.
+ENABLE_VERIFIER = os.environ.get("ENABLE_VERIFIER", "0") == "1"
 
 
 def parse_jd_text(raw_text):
@@ -388,13 +398,41 @@ def save_query_counts(counts):
 
 def account_key(email, token, is_owner):
     """Identity used for the question cap. Owner is uncapped."""
-    if is_owner:
+    if is_owner or (email or "").strip().lower() in OWNER_EMAILS:
         return "OWNER"
     if email:
         return "email:" + email.strip().lower()
     if token:
         return "token:" + token
     return "anon"
+
+
+def current_session_id():
+    sid = st.session_state.get("log_session_id")
+    if not sid:
+        sid = uuid.uuid4().hex[:12]
+        st.session_state.log_session_id = sid
+    return sid
+
+
+def log_turn(question, answer, jd_entry, verdict, elapsed_ms):
+    """Append one turn to the session log. Logging never blocks or fails an answer."""
+    email = st.session_state.get("requester_email", "")
+    row = {
+        "ts": datetime.now().isoformat(timespec="seconds"),
+        "session_id": current_session_id(),
+        "email": (email or "").strip().lower(),
+        "internal": is_internal(email, OWNER_EMAILS),
+        "jd_title": (jd_entry or {}).get("title", ""),
+        "jd_company": (jd_entry or {}).get("company", ""),
+        "jd_chars": len(((jd_entry or {}).get("description") or "")),
+        "question": question[:2000],
+        "answer": answer[:6000],
+        "verdict": verdict,
+        "match_score": st.session_state.get("match_score"),
+        "elapsed_ms": elapsed_ms,
+    }
+    return append_turn(row)
 
 
 def log_access_request(email, jd_text="", token=""):
@@ -579,6 +617,7 @@ def main():
         chunks = getattr(st.session_state, "chunks", [])
         if chunks:
             score, matched, gaps = compute_match_score(vs, chunks, skills, st.session_state.get("resume_text"))
+            st.session_state.match_score = score
             st.markdown(f'<div class="card"><h3>Match Score: {score}%</h3><div class="match-bar-bg"><div class="match-bar-fill" style="width:{min(score,100)}%;"></div></div></div>', unsafe_allow_html=True)
             chips = ""
             for s in skills:
@@ -654,6 +693,8 @@ def main():
         prompt_messages = [HumanMessage(content=system_text)]
         history = st.session_state.messages[-8:]
         prompt_messages.extend(history)
+        verdict = "off"
+        started_at = time.time()
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
                 try:
@@ -665,10 +706,28 @@ def main():
                         filtered = filter_response(answer, ctx)
                         if filtered and filtered != answer:
                             answer = filtered
+                    if ENABLE_VERIFIER:
+                        # Second pass: every factual claim is checked against the resume before
+                        # the answer is shown. If the verifier itself fails, the draft is kept
+                        # and the turn logs verdict=error, so a flaky judge cannot blank a
+                        # good answer.
+                        try:
+                            from response_verifier import verify_qa_response
+                            check = verify_qa_response(
+                                user_input, answer, context, get_llm(temperature=0)
+                            )
+                            verdict = check.get("verdict", "error")
+                            if verdict == "revise" and check.get("final_response"):
+                                answer = check["final_response"]
+                        except Exception:
+                            verdict = "error"
                 except Exception as e:
                     answer = f"Error: {e}"
+                    verdict = "gen_error"
+            elapsed_ms = int((time.time() - started_at) * 1000)
             st.markdown(answer)
         st.session_state.messages.append(AIMessage(content=answer))
+        log_turn(user_input, answer, jd_entry, verdict, elapsed_ms)
         st.session_state.query_count += 1
         if acct != "OWNER":
             _c = load_query_counts()
