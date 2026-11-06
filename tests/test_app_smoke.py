@@ -72,8 +72,18 @@ def test_recruiter_token_skips_form():
     assert len(at.text_input) == 0
 
 
-def test_owner_link_skips_form():
+def test_owner_param_no_longer_unlocks():
+    # ?owner=true is a public query parameter, so it used to hand anyone an uncapped
+    # session. It must now fall through to the access request form.
     at = _run({"owner": "true"})
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert len(at.chat_input) == 0
+    assert len(at.text_input) >= 1
+
+
+def test_admin_key_skips_form(monkeypatch):
+    monkeypatch.setenv("ADMIN_KEY", "test-admin-key")
+    at = _run({"admin": "test-admin-key"})
     assert not at.exception, [str(e.value) for e in at.exception]
     assert len(at.chat_input) == 1
 

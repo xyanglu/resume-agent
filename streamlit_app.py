@@ -477,14 +477,16 @@ def read_jsonl_tail(path, n=20):
 
 
 def main():
-    # Access gate: valid invite token ?j=, ?owner=true for the UI, or the server-side ?admin= key
+    # Access gate: a valid invite token ?j=, the server-side ?admin= key, or an owner email.
     query_params = st.query_params
     j_param = query_params.get("j")
-    is_owner = query_params.get("owner") == "true"
     # Server-side admin key unlocks the activity panel. Never ?owner=true: that param is public
     # and the panel shows visitor emails and pasted JDs.
     _admin_key = os.environ.get("ADMIN_KEY", "")
     admin_ok = bool(_admin_key) and query_params.get("admin") == _admin_key
+    # ?owner=true is public and used to grant an uncapped session to anyone who typed it.
+    # Ownership is now the admin key, or an address listed in OWNER_EMAILS server-side.
+    is_owner = admin_ok or (st.session_state.get("requester_email", "").strip().lower() in OWNER_EMAILS)
     jobs_db = load_jobs_db()
     has_valid_job = j_param in jobs_db if j_param else False
 
