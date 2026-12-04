@@ -345,6 +345,19 @@ def _disp(skill):
 from suggested_questions import generate_suggested_questions
 
 
+def coverage_for(jd_entry, resume_text):
+    """JD-requirement coverage rows (LLM + disk cache), None on any failure.
+
+    Logic lives in coverage_report.py (streamlit-free for CI); the LLM factory
+    is injected here. Yang's resume only: no arbitrary candidate input.
+    """
+    from coverage_report import get_coverage as _core
+    return _core(
+        jd_entry, resume_text,
+        llm_factory=lambda **kw: get_llm(**kw),
+    )
+
+
 def suggested_questions_for(jd_entry, resume_text):
     """JD-grounded suggested questions (LLM + disk cache), None on any failure.
 
@@ -631,6 +644,12 @@ def main():
             qs = suggested_questions_for(jd_entry, st.session_state.resume_text)
             if qs:
                 st.session_state.suggested_questions = qs
+        # Coverage report: same pre-generation moment, disk-cached per JD+resume.
+        with st.spinner("Mapping JD coverage..."):
+            st.session_state.coverage_rows = None
+            cov = coverage_for(jd_entry, st.session_state.resume_text)
+            if cov:
+                st.session_state.coverage_rows = cov
 
     # Sidebar
     with st.sidebar:
@@ -686,6 +705,16 @@ def main():
                 icon = "&#10003;" if s in matched else "&#10007;"
                 chips += f'<span class="skill-chip {cls}">{icon} {s}</span> '
             st.markdown(f'<div class="card"><h4>Skills Assessment</h4>{chips}</div>', unsafe_allow_html=True)
+            cov_rows = st.session_state.get("coverage_rows")
+            if cov_rows:
+                with st.expander("Coverage report: this role vs the resume"):
+                    for row in cov_rows:
+                        mark = "✅" if row["status"] == "covered" else "⚠️"
+                        line = f"{mark} **{row['requirement']}**"
+                        if row["evidence"]:
+                            line += f'  \n> "{row["evidence"]}"'
+                        st.markdown(line)
+                    st.caption("Covered claims quote the resume verbatim; gaps are named, not smoothed over.")
         jd_suggestions = st.session_state.get("suggested_questions")
         suggestions = jd_suggestions or generate_suggested_questions(jd_entry)
         st.markdown("#### Suggested Questions")
