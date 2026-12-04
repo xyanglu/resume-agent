@@ -61,8 +61,10 @@ jobs:
           git pull --ff-only origin master
           git --no-pager log -1 --format='deploying %h %s'
 
+      # The app is a SYSTEM LaunchDaemon (/Library/LaunchDaemons/com.yang.resume-agent.plist),
+      # not a gui agent; the gui-domain kickstart here failed with exit 113 (Dec 4 2026).
       - name: Restart the app
-        run: launchctl kickstart -k gui/$(id -u)/com.yang.resume-agent
+        run: sudo -n launchctl kickstart -k system/com.yang.resume-agent
 
       - name: Health check
         run: |
