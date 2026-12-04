@@ -15,6 +15,7 @@ Deliberately narrow:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -41,7 +42,64 @@ def _conn() -> sqlite3.Connection:
         " created_at REAL NOT NULL,"
         " hits INTEGER NOT NULL DEFAULT 0)"
     )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS verdicts ("
+        " key TEXT PRIMARY KEY,"
+        " verdict_json TEXT NOT NULL,"
+        " created_at REAL NOT NULL)"
+    )
     return conn
+
+
+def _verdict_key(question: str, answer: str, fp: str) -> str:
+    import hashlib
+    ahash = hashlib.sha256((answer or "").encode("utf-8")).hexdigest()[:16]
+    return f"{fp}:{normalize(question)}:{ahash}"
+
+
+def get_verdict(question: str, answer: str, fp: str = "") -> dict | None:
+    """Stored judge verdict for this exact question+answer pair, or None.
+
+    Generation is stochastic, so the same question can regenerate an identical
+    answer (JD-attached answers bypass the answer cache entirely). When that
+    happens the judge would return the same verdict for the same text, so the
+    call is redundant: skip it and reuse the stored verdict.
+    """
+    if not answer or not (answer or "").strip():
+        return None
+    key = _verdict_key(question, answer, fp)
+    cutoff = time.time() - MAX_AGE_DAYS * 86400
+    try:
+        with _conn() as conn:
+            row = conn.execute(
+                "SELECT verdict_json FROM verdicts WHERE key = ? AND created_at >= ?", (key, cutoff)
+            ).fetchone()
+            if not row:
+                return None
+            obj = json.loads(row[0])
+            if obj.get("verdict") not in {"pass", "revise"}:
+                return None
+            return obj
+    except (sqlite3.Error, ValueError):
+        return None
+
+
+def put_verdict(question: str, answer: str, verdict_obj: dict, fp: str = "") -> None:
+    verdict = (verdict_obj or {}).get("verdict")
+    if not answer or verdict not in {"pass", "revise"}:
+        return
+    key = _verdict_key(question, answer, fp)
+    try:
+        with _conn() as conn:
+            conn.execute(
+                "INSERT INTO verdicts (key, verdict_json, created_at)"
+                " VALUES (?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET verdict_json=excluded.verdict_json,"
+                " created_at=excluded.created_at",
+                (key, json.dumps(verdict_obj, ensure_ascii=False), time.time()),
+            )
+    except sqlite3.Error:
+        pass
 
 
 def fingerprint(text: str) -> str:

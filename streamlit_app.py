@@ -799,7 +799,15 @@ def main():
                     try:
                         from response_verifier import verify_qa_response, build_verification_context
                         evidence = build_verification_context(user_input, answer, context)
-                        check = verify_qa_response(user_input, answer, evidence, get_llm(temperature=0, max_tokens=4000))
+                        # Verdict cache: generation is stochastic, so the same question
+                        # can regenerate an identical answer (and JD-attached answers
+                        # bypass the answer cache entirely). The judge returns the same
+                        # verdict for the same text, so reuse the stored one and skip
+                        # the redundant judge call.
+                        check = answer_cache.get_verdict(user_input, answer, _fp)
+                        if check is None:
+                            check = verify_qa_response(user_input, answer, evidence, get_llm(temperature=0, max_tokens=4000))
+                            answer_cache.put_verdict(user_input, answer, check, _fp)
                         verdict = check.get("verdict", "error")
                         if verdict == "revise" and check.get("final_response"):
                             answer = check["final_response"]
