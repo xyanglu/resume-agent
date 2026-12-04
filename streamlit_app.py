@@ -342,131 +342,20 @@ def _disp(skill):
     return SKILL_DISPLAY.get(str(skill).lower(), str(skill))
 
 
-def generate_suggested_questions(jd_entry):
-    """Instant presets from the job's own requirements, phrased for a recruiter.
+from suggested_questions import generate_suggested_questions
 
-    title/company come from two sources: real values from an invite link, or the
-    generic 'this role' / 'your company' for a pasted JD. Phrase around that so
-    the generic path never renders 'this this role role'.
+
+def suggested_questions_for(jd_entry, resume_text):
+    """JD-grounded suggested questions (LLM + disk cache), None on any failure.
+
+    The logic lives in suggested_questions.py, streamlit-free so the CI eval
+    suite can import it; only the LLM factory is injected here.
     """
-    skills = [_disp(s) for s in jd_entry.get("skills", [])]
-    title = jd_entry["title"]
-    company = jd_entry["company"]
-    specific = bool(title) and title != "this role"
-    role_phrase = f"the {title} role" if specific else "this role"
-    company_phrase = f" at {company}" if company and company != "your company" else ""
-    qs = []
-    if skills:
-        qs.append(f"Where has Yang shipped {skills[0]} in production?")
-        qs.append(f"How does his background map to {role_phrase}{company_phrase}?")
-        if len(skills) > 2:
-            qs.append(f"Walk me through his most relevant project using {skills[1]} and {skills[2]}")
-    qs.append(f"What makes him a strong fit for {role_phrase}?")
-    qs.append("Where would he need to ramp up?")
-    return qs[:5]
-
-
-SUGGEST_CACHE_PATH = Path.home() / "Library" / "Logs" / "resume-agent" / "suggested-questions.json"
-
-QUESTION_PROMPT = """You write suggested questions for a recruiter visiting Yang Lu's AI resume assistant.
-
-Below are a job description and Yang's resume. Write exactly 5 questions a recruiter at this company would click first, phrased from the RECRUITER's point of view and grounded in what the resume can actually answer. Vary them: production experience, fit for this specific job, a concrete project, evaluation/reliability, and one gap-or-ramp-up question.
-
-Rules:
-- Each question is one line, 40 to 140 characters, ends with a question mark.
-- No numbering, no bullets, no quotes around the question.
-- Never write the word 'role' twice in one question.
-- Only ask about things the resume text supports.
-- The ramp-up question must be neutral ('Where would he need to ramp up?' style). Never claim a specific skill is missing from the resume, because a wrong gap claim reads as the assistant lying.
-
-JOB DESCRIPTION ({title} at {company}):
-{jd}
-
-RESUME:
-{resume}
-
-Return only the 5 questions, one per line."""
-
-
-def _question_cache_key(jd_entry):
-    raw = "|".join([
-        str(jd_entry.get("title", "")),
-        str(jd_entry.get("company", "")),
-        str(jd_entry.get("description", ""))[:6000],
-    ])
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
-
-
-def load_cached_questions(key):
-    try:
-        data = json.loads(SUGGEST_CACHE_PATH.read_text())
-        qs = data.get(key)
-        if isinstance(qs, list) and len(qs) >= 3:
-            return [str(q) for q in qs][:5]
-    except Exception:
-        pass
-    return None
-
-
-def save_cached_questions(key, qs):
-    try:
-        SUGGEST_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            data = json.loads(SUGGEST_CACHE_PATH.read_text())
-        except Exception:
-            data = {}
-        data[key] = qs[:5]
-        # keep the file bounded: 200 most recent JDs
-        if len(data) > 200:
-            data = dict(list(data.items())[-200:])
-        SUGGEST_CACHE_PATH.write_text(json.dumps(data, indent=1))
-    except Exception:
-        pass
-
-
-def _parse_questions(text):
-    out = []
-    for line in (text or "").splitlines():
-        q = line.strip()
-        q = re.sub(r"^[\-\*\d\.\)\s]+", "", q).strip().strip('"')
-        if 15 <= len(q) <= 180 and q.endswith("?") and "role role" not in q.lower():
-            if q not in out:
-                out.append(q)
-    return out[:5]
-
-
-def llm_suggested_questions(jd_entry, resume_text):
-    """JD-grounded questions from the LLM, or None so the caller falls back to presets."""
-    if os.environ.get("RESUME_AGENT_DISABLE_QUESTION_GEN") == "1":
-        return None
-    try:
-        # deepseek-v4.1-flash spends its budget on reasoning first: below ~3000
-        # max_tokens it emits NOTHING (verified Dec 4 2026), so this is not tunable lower.
-        llm = get_llm(temperature=0.5, max_tokens=3000, request_timeout=60)
-        prompt = QUESTION_PROMPT.format(
-            title=jd_entry.get("title", "this role"),
-            company=jd_entry.get("company", "your company"),
-            jd=str(jd_entry.get("description", ""))[:4000],
-            resume=(resume_text or "")[:3000],
-        )
-        text = llm.invoke(prompt).content or ""
-    except Exception:
-        return None
-    qs = _parse_questions(text)
-    return qs if len(qs) >= 3 else None
-
-
-def get_suggested_questions(jd_entry, resume_text):
-    """JD-grounded questions, pre-generated and cached; presets are the fallback."""
-    key = _question_cache_key(jd_entry)
-    cached = load_cached_questions(key)
-    if cached:
-        return cached
-    qs = llm_suggested_questions(jd_entry, resume_text)
-    if qs:
-        save_cached_questions(key, qs)
-        return qs
-    return None
+    from suggested_questions import get_suggested_questions as _core
+    return _core(
+        jd_entry, resume_text,
+        llm_factory=lambda **kw: get_llm(**kw),
+    )
 
 
 SYSTEM_GENERIC = """You are Yang's AI resume assistant. You have access to Yang's resume content retrieved via semantic search. Your job is to answer questions about Yang's background, skills, experience, and projects accurately and honestly based ONLY on the provided resume context. If something is not in the resume, say so. Keep responses concise and professional. Do not use em dashes; use commas, colons, or full stops instead.
@@ -739,7 +628,7 @@ def main():
             if ctx:
                 st.session_state.role_context = ctx
         with st.spinner("Preparing suggested questions..."):
-            qs = get_suggested_questions(jd_entry, st.session_state.resume_text)
+            qs = suggested_questions_for(jd_entry, st.session_state.resume_text)
             if qs:
                 st.session_state.suggested_questions = qs
 
