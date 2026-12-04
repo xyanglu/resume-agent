@@ -161,7 +161,7 @@ def get_secret(key, default=None):
     except (KeyError, AttributeError):
         return os.getenv(key, default)
 
-def get_llm(temperature=0.7, max_tokens=None):
+def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
     """opencode zen first (deepseek-v4.1-flash), OpenRouter fallback, Z.ai last.
 
     OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
@@ -178,6 +178,7 @@ def get_llm(temperature=0.7, max_tokens=None):
             base_url="https://opencode.ai/zen/go/v1",
             temperature=temperature,
             max_tokens=max_tokens or 2500,
+            request_timeout=request_timeout,
             default_headers={"x-opencode-session": str(uuid.uuid4()), "User-Agent": "opencode/1.0"},
         )
     or_key = get_secret("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY")
@@ -187,7 +188,8 @@ def get_llm(temperature=0.7, max_tokens=None):
         # (131072 on deepseek-chat), and OpenRouter rejects it with 402 when the balance cannot
         # cover that reservation, even though the actual answer is a few hundred tokens.
         return ChatOpenAI(model=model, api_key=or_key, base_url="https://openrouter.ai/api/v1",
-                          temperature=temperature, max_tokens=max_tokens or 1500)
+                          temperature=temperature, max_tokens=max_tokens or 1500,
+                          request_timeout=request_timeout)
     zai_key = get_secret("ZAI_API_KEY") or os.getenv("ZAI_API_KEY")
     if zai_key:
         return ChatOpenAI(model="glm-4.6", api_key=zai_key, base_url="https://api.z.ai/api/paas/v4", temperature=temperature)
@@ -341,19 +343,130 @@ def _disp(skill):
 
 
 def generate_suggested_questions(jd_entry):
-    """Presets written from the job's own requirements, phrased for a recruiter."""
+    """Instant presets from the job's own requirements, phrased for a recruiter.
+
+    title/company come from two sources: real values from an invite link, or the
+    generic 'this role' / 'your company' for a pasted JD. Phrase around that so
+    the generic path never renders 'this this role role'.
+    """
     skills = [_disp(s) for s in jd_entry.get("skills", [])]
     title = jd_entry["title"]
     company = jd_entry["company"]
+    specific = bool(title) and title != "this role"
+    role_phrase = f"the {title} role" if specific else "this role"
+    company_phrase = f" at {company}" if company and company != "your company" else ""
     qs = []
     if skills:
         qs.append(f"Where has Yang shipped {skills[0]} in production?")
-        qs.append(f"How does his background map to the {title} role at {company}?")
+        qs.append(f"How does his background map to {role_phrase}{company_phrase}?")
         if len(skills) > 2:
             qs.append(f"Walk me through his most relevant project using {skills[1]} and {skills[2]}")
-    qs.append(f"What makes him a strong fit for this {title} role?")
+    qs.append(f"What makes him a strong fit for {role_phrase}?")
     qs.append("Where would he need to ramp up?")
     return qs[:5]
+
+
+SUGGEST_CACHE_PATH = Path.home() / "Library" / "Logs" / "resume-agent" / "suggested-questions.json"
+
+QUESTION_PROMPT = """You write suggested questions for a recruiter visiting Yang Lu's AI resume assistant.
+
+Below are a job description and Yang's resume. Write exactly 5 questions a recruiter at this company would click first, phrased from the RECRUITER's point of view and grounded in what the resume can actually answer. Vary them: production experience, fit for this specific job, a concrete project, evaluation/reliability, and one gap-or-ramp-up question.
+
+Rules:
+- Each question is one line, 40 to 140 characters, ends with a question mark.
+- No numbering, no bullets, no quotes around the question.
+- Never write the word 'role' twice in one question.
+- Only ask about things the resume text supports.
+- The ramp-up question must be neutral ('Where would he need to ramp up?' style). Never claim a specific skill is missing from the resume, because a wrong gap claim reads as the assistant lying.
+
+JOB DESCRIPTION ({title} at {company}):
+{jd}
+
+RESUME:
+{resume}
+
+Return only the 5 questions, one per line."""
+
+
+def _question_cache_key(jd_entry):
+    raw = "|".join([
+        str(jd_entry.get("title", "")),
+        str(jd_entry.get("company", "")),
+        str(jd_entry.get("description", ""))[:6000],
+    ])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def load_cached_questions(key):
+    try:
+        data = json.loads(SUGGEST_CACHE_PATH.read_text())
+        qs = data.get(key)
+        if isinstance(qs, list) and len(qs) >= 3:
+            return [str(q) for q in qs][:5]
+    except Exception:
+        pass
+    return None
+
+
+def save_cached_questions(key, qs):
+    try:
+        SUGGEST_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(SUGGEST_CACHE_PATH.read_text())
+        except Exception:
+            data = {}
+        data[key] = qs[:5]
+        # keep the file bounded: 200 most recent JDs
+        if len(data) > 200:
+            data = dict(list(data.items())[-200:])
+        SUGGEST_CACHE_PATH.write_text(json.dumps(data, indent=1))
+    except Exception:
+        pass
+
+
+def _parse_questions(text):
+    out = []
+    for line in (text or "").splitlines():
+        q = line.strip()
+        q = re.sub(r"^[\-\*\d\.\)\s]+", "", q).strip().strip('"')
+        if 15 <= len(q) <= 180 and q.endswith("?") and "role role" not in q.lower():
+            if q not in out:
+                out.append(q)
+    return out[:5]
+
+
+def llm_suggested_questions(jd_entry, resume_text):
+    """JD-grounded questions from the LLM, or None so the caller falls back to presets."""
+    if os.environ.get("RESUME_AGENT_DISABLE_QUESTION_GEN") == "1":
+        return None
+    try:
+        # deepseek-v4.1-flash spends its budget on reasoning first: below ~3000
+        # max_tokens it emits NOTHING (verified Dec 4 2026), so this is not tunable lower.
+        llm = get_llm(temperature=0.5, max_tokens=3000, request_timeout=60)
+        prompt = QUESTION_PROMPT.format(
+            title=jd_entry.get("title", "this role"),
+            company=jd_entry.get("company", "your company"),
+            jd=str(jd_entry.get("description", ""))[:4000],
+            resume=(resume_text or "")[:3000],
+        )
+        text = llm.invoke(prompt).content or ""
+    except Exception:
+        return None
+    qs = _parse_questions(text)
+    return qs if len(qs) >= 3 else None
+
+
+def get_suggested_questions(jd_entry, resume_text):
+    """JD-grounded questions, pre-generated and cached; presets are the fallback."""
+    key = _question_cache_key(jd_entry)
+    cached = load_cached_questions(key)
+    if cached:
+        return cached
+    qs = llm_suggested_questions(jd_entry, resume_text)
+    if qs:
+        save_cached_questions(key, qs)
+        return qs
+    return None
 
 
 SYSTEM_GENERIC = """You are Yang's AI resume assistant. You have access to Yang's resume content retrieved via semantic search. Your job is to answer questions about Yang's background, skills, experience, and projects accurately and honestly based ONLY on the provided resume context. If something is not in the resume, say so. Keep responses concise and professional. Do not use em dashes; use commas, colons, or full stops instead.
@@ -616,11 +729,19 @@ def main():
                     st.rerun()
 
     if jd_entry and st.session_state.resume_text and "role_context" not in st.session_state:
+        # This spinner is the one pre-generated moment per JD: role context and the
+        # suggested questions are both produced here (and only here), so the welcome
+        # card below paints instantly afterwards. Disk cache means a repeat visit to
+        # the same JD skips the LLM entirely.
         with st.spinner("Analyzing role context..."):
             from resume_audit import analyze_role_context
             ctx = analyze_role_context(st.session_state.resume_text, jd_entry["title"])
             if ctx:
                 st.session_state.role_context = ctx
+        with st.spinner("Preparing suggested questions..."):
+            qs = get_suggested_questions(jd_entry, st.session_state.resume_text)
+            if qs:
+                st.session_state.suggested_questions = qs
 
     # Sidebar
     with st.sidebar:
@@ -676,8 +797,11 @@ def main():
                 icon = "&#10003;" if s in matched else "&#10007;"
                 chips += f'<span class="skill-chip {cls}">{icon} {s}</span> '
             st.markdown(f'<div class="card"><h4>Skills Assessment</h4>{chips}</div>', unsafe_allow_html=True)
-        suggestions = generate_suggested_questions(jd_entry)
+        jd_suggestions = st.session_state.get("suggested_questions")
+        suggestions = jd_suggestions or generate_suggested_questions(jd_entry)
         st.markdown("#### Suggested Questions")
+        if jd_suggestions:
+            st.caption("Generated from this job description")
         cols = st.columns(min(len(suggestions), 3))
         for idx, q in enumerate(suggestions):
             with cols[idx % len(cols)]:
