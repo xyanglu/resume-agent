@@ -1,6 +1,6 @@
 """
 Resume Agent - RAG Chatbot with Custom Job Links
-LangChain + Chroma + OpenRouter | Dark Themed UI | 5-Query Session Cap
+LangChain + Chroma | opencode deepseek-v4.1-flash | Dark Themed UI | 5-Query Session Cap
 """
 
 import streamlit as st
@@ -162,10 +162,12 @@ def get_secret(key, default=None):
         return os.getenv(key, default)
 
 def get_llm(temperature=0.7, max_tokens=None):
-    """OpenRouter first (verified working), Z.ai as fallback.
+    """opencode zen first (deepseek-v4.1-flash), OpenRouter fallback, Z.ai last.
 
-    Two fixes worth knowing: the old Z.ai base URL (api.zai.chat) does not
-    resolve, and "openrouter/free" is not a real model id.
+    OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
+    (gitignored) and have been the live provider since Nov 6 2026. Two fixes
+    worth knowing: the old Z.ai base URL (api.zai.chat) does not resolve, and
+    "openrouter/free" is not a real model id.
     """
     oc_key = get_secret("OPENCODE_GO_API_KEY") or os.getenv("OPENCODE_GO_API_KEY")
     if oc_key:
