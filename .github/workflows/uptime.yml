@@ -6,6 +6,10 @@ name: Uptime probe
 on:
   schedule:
     - cron: "*/5 * * * *"
+  push:
+    paths:
+      - ops/**
+      - .github/workflows/uptime.yml
   workflow_dispatch:
 
 permissions:
