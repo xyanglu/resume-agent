@@ -1,0 +1,24 @@
+name: Uptime probe
+
+# External availability check for yangresume.work. Runs on GitHub's runners, not
+# the Mac, so a sleeping or powered-off Mac shows up here as a failed run (and
+# GitHub emails the owner about failed scheduled runs by default).
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe public health endpoint
+        run: python3 ops/probe.py
+      - name: Keep this run's probe line
+        if: always()
+        run: cat uptime.jsonl 2>/dev/null || true
