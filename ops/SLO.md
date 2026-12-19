@@ -4,7 +4,7 @@
 
 | What | Target | How measured |
 |---|---|---|
-| Availability | **99.5%** per 30 days (≈3.6 h error budget) | `ops/probe.py` every 5 min from GitHub Actions (`uptime.yml`), HTTPS GET `https://yangresume.work/_stcore/health`, 2xx within 10 s |
+| Availability | **99.5%** per 30 days (≈3.6 h error budget) | `ops/probe.py` every minute from `probe.yangresume.work` (VPS cron), log `/var/log/resume-probe/uptime.jsonl`, HTTPS GET `https://yangresume.work/_stcore/health`, 2xx within 10 s. GitHub Actions `uptime.yml` is a coarse second opinion (its free cron fires every few hours) |
 | Health latency | p95 < 2 s | same probe, `ms` field |
 | Chat turn latency | p95 < 20 s | `sessions.jsonl` `elapsed_ms` |
 | Answer honesty | 0 unverified claims served | `response_verifier` gate + nightly eval sweep `0223bef4c9ba` |
@@ -14,8 +14,7 @@ GitHub never schedules does not count (it is a missed sample, not downtime).
 
 ## Alerting
 
-- 3 consecutive failed probes → one email (GitHub's own failed-workflow email on the
-  Actions route; if the probe runs on the VPS instead, `ops/probe.py` sends via SMTP).
+- 3 consecutive failed probes → one email via SMTP from the VPS (verified Dec 19 with a fake host: [DOWN] and [UP] both arrived); GitHub failed-run email as backup.
 - Recovery email on the first success after a trip.
 
 ## Known facts (Dec 2026)
