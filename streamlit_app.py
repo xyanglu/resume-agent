@@ -180,6 +180,14 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
         )))
     or_key = get_secret("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY")
     if or_key:
+        # Free-tier model first: shared pool (can return upstream 429), so the
+        # paid OpenRouter model stays as the last candidate behind it.
+        free_model = get_secret("OPENROUTER_FREE_MODEL") or "nvidia/nemotron-3.5-lightning:free"
+        out.append(("openrouter-free", ChatOpenAI(
+            model=free_model, api_key=or_key, base_url="https://openrouter.ai/api/v1",
+            temperature=temperature, max_tokens=max_tokens or 1500,
+            request_timeout=request_timeout,
+        )))
         model = get_secret("MODEL_NAME") or os.getenv("RESUME_AGENT_MODEL") or "deepseek/deepseek-chat"
         # max_tokens matters for billing: without it the request reserves the model maximum
         # (131072 on deepseek-chat), and OpenRouter rejects it with 402 when the balance cannot
@@ -195,9 +203,10 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
 def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
     """Return a chat model that fails over across providers.
 
-    Order: opencode zen (deepseek-v4.1-flash), then OpenRouter. With one key
-    configured this returns that provider directly; with two or more it returns
-    a wrapper that retries the next provider on errors like 429/401/timeouts.
+    Order: opencode zen (deepseek-v4.1-flash), OpenRouter free-tier model,
+    then the paid OpenRouter model. With one key configured this returns that
+    provider directly; with more it returns a wrapper that retries the next
+    provider on errors like 429/401/timeouts.
     OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
     (gitignored) and have been the live provider since Nov 6 2026. One fix
     worth knowing: "openrouter/free" is not a real model id.
