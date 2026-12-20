@@ -164,7 +164,7 @@ def get_secret(key, default=None):
         return os.getenv(key, default)
 
 def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
-    """Ordered (name, LLM) candidates: opencode zen first, OpenRouter, then Z.ai."""
+    """Ordered (name, LLM) candidates: opencode zen first, then OpenRouter."""
     out = []
     oc_key = get_secret("OPENCODE_GO_API_KEY") or os.getenv("OPENCODE_GO_API_KEY")
     if oc_key:
@@ -189,23 +189,18 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
             temperature=temperature, max_tokens=max_tokens or 1500,
             request_timeout=request_timeout,
         )))
-    zai_key = get_secret("ZAI_API_KEY") or os.getenv("ZAI_API_KEY")
-    if zai_key:
-        out.append(("zai", ChatOpenAI(model="glm-4.6", api_key=zai_key,
-                                      base_url="https://api.z.ai/api/paas/v4", temperature=temperature)))
     return out
 
 
 def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
     """Return a chat model that fails over across providers.
 
-    Order: opencode zen (deepseek-v4.1-flash), OpenRouter, Z.ai. With one key
+    Order: opencode zen (deepseek-v4.1-flash), then OpenRouter. With one key
     configured this returns that provider directly; with two or more it returns
     a wrapper that retries the next provider on errors like 429/401/timeouts.
     OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
-    (gitignored) and have been the live provider since Nov 6 2026. Two fixes
-    worth knowing: the old Z.ai base URL (api.zai.chat) does not resolve, and
-    "openrouter/free" is not a real model id.
+    (gitignored) and have been the live provider since Nov 6 2026. One fix
+    worth knowing: "openrouter/free" is not a real model id.
     """
     cands = _llm_candidates(temperature=temperature, max_tokens=max_tokens,
                             request_timeout=request_timeout)
