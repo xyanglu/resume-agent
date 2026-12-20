@@ -22,6 +22,8 @@ from langchain_core.messages import HumanMessage, AIMessage
 from langchain_community.vectorstores import Chroma
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from llm_failover import FailoverChat
+
 try:
     from langchain_community.embeddings import HuggingFaceEmbeddings
     _EMBEDDINGS_AVAILABLE = True
@@ -161,18 +163,13 @@ def get_secret(key, default=None):
     except (KeyError, AttributeError):
         return os.getenv(key, default)
 
-def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
-    """opencode zen first (deepseek-v4.1-flash), OpenRouter fallback, Z.ai last.
-
-    OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
-    (gitignored) and have been the live provider since Nov 6 2026. Two fixes
-    worth knowing: the old Z.ai base URL (api.zai.chat) does not resolve, and
-    "openrouter/free" is not a real model id.
-    """
+def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
+    """Ordered (name, LLM) candidates: opencode zen first, OpenRouter, then Z.ai."""
+    out = []
     oc_key = get_secret("OPENCODE_GO_API_KEY") or os.getenv("OPENCODE_GO_API_KEY")
     if oc_key:
         # opencode subscription: needs an x-opencode-session header or it 400s.
-        return ChatOpenAI(
+        out.append(("opencode", ChatOpenAI(
             model=get_secret("OPENCODE_MODEL") or "deepseek-v4.1-flash",
             api_key=oc_key,
             base_url="https://opencode.ai/zen/go/v1",
@@ -180,20 +177,43 @@ def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
             max_tokens=max_tokens or 2500,
             request_timeout=request_timeout,
             default_headers={"x-opencode-session": str(uuid.uuid4()), "User-Agent": "opencode/1.0"},
-        )
+        )))
     or_key = get_secret("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY")
     if or_key:
         model = get_secret("MODEL_NAME") or os.getenv("RESUME_AGENT_MODEL") or "deepseek/deepseek-chat"
         # max_tokens matters for billing: without it the request reserves the model maximum
         # (131072 on deepseek-chat), and OpenRouter rejects it with 402 when the balance cannot
         # cover that reservation, even though the actual answer is a few hundred tokens.
-        return ChatOpenAI(model=model, api_key=or_key, base_url="https://openrouter.ai/api/v1",
-                          temperature=temperature, max_tokens=max_tokens or 1500,
-                          request_timeout=request_timeout)
+        out.append(("openrouter", ChatOpenAI(
+            model=model, api_key=or_key, base_url="https://openrouter.ai/api/v1",
+            temperature=temperature, max_tokens=max_tokens or 1500,
+            request_timeout=request_timeout,
+        )))
     zai_key = get_secret("ZAI_API_KEY") or os.getenv("ZAI_API_KEY")
     if zai_key:
-        return ChatOpenAI(model="glm-4.6", api_key=zai_key, base_url="https://api.z.ai/api/paas/v4", temperature=temperature)
-    raise RuntimeError("No LLM credentials: set OPENROUTER_API_KEY")
+        out.append(("zai", ChatOpenAI(model="glm-4.6", api_key=zai_key,
+                                      base_url="https://api.z.ai/api/paas/v4", temperature=temperature)))
+    return out
+
+
+def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
+    """Return a chat model that fails over across providers.
+
+    Order: opencode zen (deepseek-v4.1-flash), OpenRouter, Z.ai. With one key
+    configured this returns that provider directly; with two or more it returns
+    a wrapper that retries the next provider on errors like 429/401/timeouts.
+    OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
+    (gitignored) and have been the live provider since Nov 6 2026. Two fixes
+    worth knowing: the old Z.ai base URL (api.zai.chat) does not resolve, and
+    "openrouter/free" is not a real model id.
+    """
+    cands = _llm_candidates(temperature=temperature, max_tokens=max_tokens,
+                            request_timeout=request_timeout)
+    if not cands:
+        raise RuntimeError("No LLM credentials: set OPENROUTER_API_KEY")
+    if len(cands) == 1:
+        return cands[0][1]
+    return FailoverChat(cands)
 
 def extract_text_from_doc(doc):
     text_parts = []
