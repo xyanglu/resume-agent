@@ -43,11 +43,10 @@ jobs:
       # one. It runs in the local pre-commit hook. The wiring guard above fails if that
       # exclusion is ever widened without being declared.
 
-  # Deploy runs only from master, only after the eval job passed, and only on this Mac:
-  # the app is served by launchd (com.yang.resume-agent) behind the Cloudflare tunnel,
-  # so there is no remote host to push to. No actions/checkout here on purpose: the
-  # canonical working copy at /Users/yang/projects/resume-agent is the thing that gets
-  # served, so the job pulls that copy rather than deploying a fresh clone.
+  # Deploy runs only from master, only after the eval job passed, and only on this Mac's
+  # self-hosted runner. Since 2026-12-20 the app is served by the VPS at /opt/resume-agent
+  # (systemd resume-agent) behind the Cloudflare tunnel that now runs there, so the job
+  # rsyncs the canonical checkout to the VPS and restarts the remote service.
   deploy:
     needs: eval
     if: github.ref == 'refs/heads/master' && github.event_name == 'push'
@@ -61,20 +60,29 @@ jobs:
           git pull --ff-only origin master
           git --no-pager log -1 --format='deploying %h %s'
 
-      # The app is a SYSTEM LaunchDaemon (/Library/LaunchDaemons/com.yang.resume-agent.plist),
-      # not a gui agent; the gui-domain kickstart here failed with exit 113 (Dec 4 2026).
-      - name: Restart the app
-        run: sudo -n launchctl kickstart -k system/com.yang.resume-agent
+      - name: Sync to the VPS
+        run: |
+          set -euo pipefail
+          rsync -az --exclude '.venv' --exclude '__pycache__' --exclude '.git' \
+            --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '*.bak*' \
+            -e "ssh -i /Users/yang/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes" \
+            /Users/yang/projects/resume-agent/ probe:/opt/resume-agent/
+
+      - name: Restart the VPS service
+        run: |
+          set -euo pipefail
+          ssh -i /Users/yang/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes probe \
+            'chown -R root:root /opt/resume-agent && chmod 600 /opt/resume-agent/.streamlit/secrets.toml && systemctl restart resume-agent && systemctl is-active resume-agent'
 
       - name: Health check
         run: |
           set -euo pipefail
           for i in $(seq 1 45); do
-            if curl -fsS --max-time 2 http://127.0.0.1:8501/healthz > /dev/null; then
+            if curl -fsS --max-time 3 https://yangresume.work/_stcore/health > /dev/null; then
               echo "healthy after ${i}s"
               exit 0
             fi
             sleep 1
           done
-          echo "::error::app did not answer /healthz within 45s"
+          echo "::error::app did not answer /_stcore/health within 45s"
           exit 1
