@@ -4,7 +4,7 @@
 
 | What | Target | How measured |
 |---|---|---|
-| Availability | **99.5%** per 30 days (≈3.6 h error budget) | `ops/probe.py` every minute from `probe.yangresume.work` (VPS cron), log `/var/log/resume-probe/uptime.jsonl`, HTTPS GET `https://yangresume.work/_stcore/health`, 2xx within 10 s. GitHub Actions `uptime.yml` is a coarse second opinion (its free cron fires every few hours) |
+| Availability | **99.5%** per 30 days (≈3.6 h error budget) | `ops/probe.py` every minute from the NUC (Mac, Hermes cron `d9ff60727a83`), log `~/Library/Logs/resume-probe/uptime.jsonl`, mirrored to the VPS at `/var/log/resume-probe/nuc-mirror.jsonl`. HTTPS GET `https://yangresume.work/_stcore/health`, 2xx within 10 s. GitHub Actions `uptime.yml` is a coarse second opinion (its free cron fires every few hours) |
 | Health latency | p95 < 2 s | same probe, `ms` field |
 | Chat turn latency | p95 < 20 s | `sessions.jsonl` `elapsed_ms` |
 | Answer honesty | 0 unverified claims served | `response_verifier` gate + nightly eval sweep `0223bef4c9ba` |
@@ -14,22 +14,26 @@ GitHub never schedules does not count (it is a missed sample, not downtime).
 
 ## Alerting
 
-- 3 consecutive failed probes → one email via SMTP from the VPS (verified Dec 19 with a fake host: [DOWN] and [UP] both arrived); GitHub failed-run email as backup.
-- Recovery email on the first success after a trip.
+- Probe (NUC): 3 consecutive failed probes → one email via SMTP; recovery email on the first success after a trip.
+- Dead-man (VPS): cron `run_deadman.sh` every minute reads the mirrored probe log; if the newest mirrored sample is older than 420 s (NUC off / home internet down / probe broken) → one alert email, plus a recovery email when it resumes.
+- GitHub failed-run email as backup.
 
 ## Known facts (Dec 2026)
 
-- Host: this Mac (iMac16,1, 16 GB). App on 127.0.0.1:8501 via launchd `com.yang.resume-agent`;
-  Cloudflare tunnel `yangresume.work`; Tailscale funnel `yang-resume.tail7e8fff.ts.net`.
-- Watchdog (`~/scripts/resume-agent-watchdog.sh`) restarts the app if loopback health fails;
-  restart log: 23 app restarts Nov 3–Dec 7, funnel watchdog log 3.1 MB (last write Dec 14).
+- Host (since 2026-12-20): VPS `probe.yangresume.work` (2 GB RAM, 2 vCPU, Ubuntu 24.04). App at `/opt/resume-agent` under systemd `resume-agent` on 127.0.0.1:8501; Cloudflare tunnel `yangresume.work` runs on the same VPS as systemd `cloudflared-resume` (config `/etc/cloudflared/config.yml`, tunnel id 6c6245c4-bc3e-4f08-aaeb-e13e892b3ab1).
+- The Mac (NUC, iMac16,1, 16 GB) is now the monitor host: every-minute probe + its alert email. The Mac no longer serves the app; its old launchd app/tunnel/watchdog/digest agents are disabled (`*.disabled-vps-20261220` in `/Library/LaunchDaemons` and `~/Library/LaunchAgents`), the ngrok agent is not loaded, the Tailscale funnel on 443 is off (8443 dashboard funnel still on).
+- Session logs live on the VPS under `/root/Library/Logs/resume-agent/` (`sessions.jsonl`, `access-requests.jsonl`, `query-counts.json`, ...); digest emails are sent by `resume-agent-digest.timer` on the VPS every 15 min.
+- Deploy: push to master → GitHub Actions `eval` → `deploy` on the Mac's self-hosted runner: rsync the canonical checkout to `probe:/opt/resume-agent`, `chown`, `systemctl restart resume-agent`, check `https://yangresume.work/_stcore/health`.
+- `ops/uptime.jsonl` is a symlink to the NUC probe log (`~/Library/Logs/resume-probe/uptime.jsonl`); it merges the old VPS-probe lines (Dec 19 07:30Z → Dec 21 03:15Z) with the NUC lines from Dec 21 03:13Z.
 - The probe MUST send a User-Agent: plain urllib gets 403 from Cloudflare (found Dec 17).
 - Watchdog restarts do not equal downtime; the probe log is the authoritative uptime record.
 
 ## Runbook
 
-1. **Probe failing, app process up** → check `~/Library/Logs/resume-agent/streamlit*.log`; `launchctl kickstart -k gui/$(id -u)/com.yang.resume-agent`.
-2. **Tunnel down** → `launchctl kickstart -k gui/$(id -u)/com.yang.resume-agent-tunnel`; check `~/.cloudflared/config.yml`.
-3. **Model 429 / provider down** → app falls back opencode → OpenRouter → Z.AI (`get_llm`); check keys in `.env`.
-4. **Mac powered off / asleep** → nothing remote can restart it; this is the single point of failure.
-5. **Recovery check** → `python3 ops/slo_report.py uptime.jsonl --days=1`.
+1. **Probe failing, app process up** → `ssh probe 'journalctl -u resume-agent -n 50'`; `ssh probe 'systemctl restart resume-agent'`.
+2. **Tunnel down** → `ssh probe 'systemctl restart cloudflared-resume; journalctl -u cloudflared-resume -n 50'`; config `/etc/cloudflared/config.yml` on the VPS.
+3. **Model 429 / provider down** → app falls back opencode → OpenRouter free → OpenRouter paid (`get_llm`); keys in `/opt/resume-agent/.streamlit/secrets.toml` on the VPS.
+4. **VPS down** → no automatic failover; the NUC probe alerts after 3 failed minutes (if the NUC itself is up).
+5. **No alerts and no data** → the VPS dead-man emails when the NUC mirror goes stale.
+6. **Recovery check** → `python3 ops/slo_report.py ops/uptime.jsonl --days=1`.
+7. **Deploy code** → push to master (CI rsync + restart), or manual: rsync + `ssh probe 'systemctl restart resume-agent'`.
