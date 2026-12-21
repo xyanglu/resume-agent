@@ -178,6 +178,19 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
             request_timeout=request_timeout,
             default_headers={"x-opencode-session": str(uuid.uuid4()), "User-Agent": "opencode/1.0"},
         )))
+    gm_key = get_secret("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
+    if gm_key:
+        # Google AI Studio free tier: a second company in the chain, so an
+        # OpenRouter-wide outage or 429 doesn't take the app down. Unpaid quota:
+        # Google may use the content to improve products (AI Studio terms).
+        out.append(("gemini-free", ChatOpenAI(
+            model=get_secret("GEMINI_MODEL") or "gemini-2.5-flash",
+            api_key=gm_key,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            temperature=temperature,
+            max_tokens=max_tokens or 1500,
+            request_timeout=request_timeout,
+        )))
     or_key = get_secret("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY")
     if or_key:
         # Free-tier model first: shared pool (can return upstream 429), so the
@@ -203,10 +216,10 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
 def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
     """Return a chat model that fails over across providers.
 
-    Order: opencode zen (deepseek-v4.1-flash), OpenRouter free-tier model,
-    then the paid OpenRouter model. With one key configured this returns that
-    provider directly; with more it returns a wrapper that retries the next
-    provider on errors like 429/401/timeouts.
+    Order: opencode zen (deepseek-v4.1-flash), Gemini free tier (gemini-2.5-flash),
+    OpenRouter free-tier model, then the paid OpenRouter model. With one key
+    configured this returns that provider directly; with more it returns a
+    wrapper that retries the next provider on errors like 429/401/timeouts.
     OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
     (gitignored) and have been the live provider since Nov 6 2026. One fix
     worth knowing: "openrouter/free" is not a real model id.
