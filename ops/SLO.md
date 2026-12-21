@@ -33,7 +33,7 @@ GitHub never schedules does not count (it is a missed sample, not downtime).
 
 1. **Probe failing, app process up** → `ssh probe 'journalctl -u resume-agent -n 50'`; `ssh probe 'systemctl restart resume-agent'`.
 2. **Tunnel down** → `ssh probe 'systemctl restart cloudflared-resume; journalctl -u cloudflared-resume -n 50'`; config `/etc/cloudflared/config.yml` on the VPS.
-3. **Model 429 / provider down** → app falls back opencode → OpenRouter free → OpenRouter paid (`get_llm`); keys in `/opt/resume-agent/.streamlit/secrets.toml` on the VPS.
+3. **Model 429 / provider down** → app falls back opencode → Gemini free tier (gemini-2.5-flash, Google AI Studio) → OpenRouter free → OpenRouter paid (`get_llm`); keys in `/opt/resume-agent/.streamlit/secrets.toml` on the VPS. (`GEMINI_API_KEY` is an unpaid-quota key: Google may use submitted content to improve products.)
 4. **VPS down** → the NUC cold standby starts after 3 failed minute probes (`tail ~/Library/Logs/resume-probe/standby.log`); it stops itself when the VPS is healthy again. Manual stop: kill the pids in `standby-state.json`, delete the file. The probe alerts after 3 failures if standby can't cover.
 5. **No alerts and no data** → the VPS dead-man emails when the NUC mirror goes stale.
 6. **Recovery check** → `python3 ops/slo_report.py ops/uptime.jsonl --days=1`.
