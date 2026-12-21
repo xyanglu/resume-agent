@@ -22,7 +22,7 @@
       "location": "Toronto, ON",
       "dates": "09/2024 – Present",
       "bullets": [
-        "Built and shipped a LangChain RAG application to production: overlapping chunking, Hugging Face embeddings, Chroma retrieval and OpenAI-compatible generation, deployed at yangresume.work and served from my own machine behind a Cloudflare tunnel.",
+        "Built and shipped a LangChain RAG application to production: overlapping chunking, Hugging Face embeddings, Chroma retrieval and OpenAI-compatible generation, deployed at yangresume.work and served from a VPS behind a Cloudflare Tunnel.",
         "Built a 7,400-chunk retrieval knowledge base over 1,082 source recordings with a quote-verification gate so no citation reaches the user unverified.",
         "Built LLM pipelines with prompt engineering, context management and evaluation: five-dimension LLM-as-judge scoring with automated tightening loops, run on every generation.",
         "Created an open-source LLM evaluation CLI in Python (async httpx, per-model OpenAI-compatible endpoints, judge-based relevance and instruction-following scoring, parallel multi-sample consistency checks).",
@@ -63,8 +63,8 @@
       "bullets": [
         "Public chat agent that lets a recruiter evaluate my experience from the site itself, answering from a structured resume source instead of an email thread or a scheduling round-trip.",
         "Chroma retrieval plus a response verifier that blocks answers lacking supporting evidence, with per-session query caps and event-level analytics (session, verification status).",
-        "Deployed at yangresume.work behind a Cloudflare Tunnel; load tested at 20 concurrent requests with zero errors, p95 10.3s, 1.7 answers/sec, about 1,600 prompt tokens per answer.",
-        "Runs against a 99.5% monthly availability SLO: an external probe every minute from a separate host, an error budget, and a documented runbook."
+        "Deployed at yangresume.work on a VPS behind a Cloudflare Tunnel; load tested at 20 concurrent requests with zero errors, p95 10.3s, 1.7 answers/sec, about 1,600 prompt tokens per answer.",
+        "Runs against a 99.5% monthly availability SLO: an external probe every minute from a second host, alerting plus a dead-man check, automated cold-standby takeover, a three-provider model failover chain, an error budget, and a documented runbook."
       ]
     },
     {
