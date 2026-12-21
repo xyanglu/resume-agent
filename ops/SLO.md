@@ -21,8 +21,9 @@ GitHub never schedules does not count (it is a missed sample, not downtime).
 ## Known facts (Dec 2026)
 
 - Host (since 2026-12-20): VPS `probe.yangresume.work` (2 GB RAM, 2 vCPU, Ubuntu 24.04). App at `/opt/resume-agent` under systemd `resume-agent` on 127.0.0.1:8501; Cloudflare tunnel `yangresume.work` runs on the same VPS as systemd `cloudflared-resume` (config `/etc/cloudflared/config.yml`, tunnel id 6c6245c4-bc3e-4f08-aaeb-e13e892b3ab1).
-- The Mac (NUC, iMac16,1, 16 GB) is now the monitor host: every-minute probe + its alert email. The Mac no longer serves the app; its old launchd app/tunnel/watchdog/digest agents are disabled (`*.disabled-vps-20261220` in `/Library/LaunchDaemons` and `~/Library/LaunchAgents`), the ngrok agent is not loaded, the Tailscale funnel on 443 is off (8443 dashboard funnel still on).
+- The Mac (NUC, iMac16,1, 16 GB) is now the monitor host: every-minute probe + its alert email, plus the cold standby below. Its old launchd app/tunnel/watchdog/digest agents are disabled (`*.disabled-vps-20261220` in `/Library/LaunchDaemons` and `~/Library/LaunchAgents`), the ngrok agent is not loaded, the Tailscale funnel on 443 is off (8443 dashboard funnel still on).
 - Session logs live on the VPS under `/root/Library/Logs/resume-agent/` (`sessions.jsonl`, `access-requests.jsonl`, `query-counts.json`, ...); digest emails are sent by `resume-agent-digest.timer` on the VPS every 15 min.
+- Cold standby (NUC): `~/scripts/resume-probe/standby.py`, run from the probe tick. 3 consecutive failed public probes → starts the local app (`~/projects/resume-agent/.venv/bin/streamlit` on 8501) plus a cloudflared connector (same tunnel id), pids in `~/Library/Logs/resume-probe/standby-state.json`; once ssh to the VPS and its loopback health answer, it stops both. Logs: `~/Library/Logs/resume-probe/standby.log`, `standby-app.log`, `standby-cloudflared.log`. Limits: home power/internet; data is as of the local checkout/last pull; while the VPS connector is still registered a partial share of requests can still hit it.
 - Deploy: push to master → GitHub Actions `eval` → `deploy` on the Mac's self-hosted runner: rsync the canonical checkout to `probe:/opt/resume-agent`, `chown`, `systemctl restart resume-agent`, check `https://yangresume.work/_stcore/health`.
 - `ops/uptime.jsonl` is a symlink to the NUC probe log (`~/Library/Logs/resume-probe/uptime.jsonl`); it merges the old VPS-probe lines (Dec 19 07:30Z → Dec 21 03:15Z) with the NUC lines from Dec 21 03:13Z.
 - The probe MUST send a User-Agent: plain urllib gets 403 from Cloudflare (found Dec 17).
@@ -33,7 +34,7 @@ GitHub never schedules does not count (it is a missed sample, not downtime).
 1. **Probe failing, app process up** → `ssh probe 'journalctl -u resume-agent -n 50'`; `ssh probe 'systemctl restart resume-agent'`.
 2. **Tunnel down** → `ssh probe 'systemctl restart cloudflared-resume; journalctl -u cloudflared-resume -n 50'`; config `/etc/cloudflared/config.yml` on the VPS.
 3. **Model 429 / provider down** → app falls back opencode → OpenRouter free → OpenRouter paid (`get_llm`); keys in `/opt/resume-agent/.streamlit/secrets.toml` on the VPS.
-4. **VPS down** → no automatic failover; the NUC probe alerts after 3 failed minutes (if the NUC itself is up).
+4. **VPS down** → the NUC cold standby starts after 3 failed minute probes (`tail ~/Library/Logs/resume-probe/standby.log`); it stops itself when the VPS is healthy again. Manual stop: kill the pids in `standby-state.json`, delete the file. The probe alerts after 3 failures if standby can't cover.
 5. **No alerts and no data** → the VPS dead-man emails when the NUC mirror goes stale.
 6. **Recovery check** → `python3 ops/slo_report.py ops/uptime.jsonl --days=1`.
 7. **Deploy code** → push to master (CI rsync + restart), or manual: rsync + `ssh probe 'systemctl restart resume-agent'`.

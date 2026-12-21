@@ -65,6 +65,7 @@ jobs:
           set -euo pipefail
           rsync -az --exclude '.venv' --exclude '__pycache__' --exclude '.git' \
             --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '*.bak*' \
+            --exclude 'ops/uptime.jsonl' \
             -e "ssh -i /Users/yang/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes" \
             /Users/yang/projects/resume-agent/ probe:/opt/resume-agent/
 
