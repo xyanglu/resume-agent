@@ -164,7 +164,7 @@ def get_secret(key, default=None):
         return os.getenv(key, default)
 
 def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
-    """Ordered (name, LLM) candidates: opencode zen first, then OpenRouter."""
+    """Ordered (name, LLM) candidates: opencode zen first, then Gemini free tier."""
     out = []
     oc_key = get_secret("OPENCODE_GO_API_KEY") or os.getenv("OPENCODE_GO_API_KEY")
     if oc_key:
@@ -181,8 +181,11 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
     gm_key = get_secret("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
     if gm_key:
         # Google AI Studio free tier: a second company in the chain, so an
-        # OpenRouter-wide outage or 429 doesn't take the app down. Unpaid quota:
+        # opencode outage or 429 doesn't take the app down. Unpaid quota:
         # Google may use the content to improve products (AI Studio terms).
+        # OpenRouter candidates were dropped 2026-12-21 after an offline eval:
+        # the free nemotron model returned empty answers (reasoning ate the
+        # 1500-token budget) and the paid model was 402 on every call.
         out.append(("gemini-free", ChatOpenAI(
             model=get_secret("GEMINI_MODEL") or "gemini-2.5-flash",
             api_key=gm_key,
@@ -191,43 +194,23 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
             max_tokens=max_tokens or 1500,
             request_timeout=request_timeout,
         )))
-    or_key = get_secret("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY")
-    if or_key:
-        # Free-tier model first: shared pool (can return upstream 429), so the
-        # paid OpenRouter model stays as the last candidate behind it.
-        free_model = get_secret("OPENROUTER_FREE_MODEL") or "nvidia/nemotron-3.5-lightning:free"
-        out.append(("openrouter-free", ChatOpenAI(
-            model=free_model, api_key=or_key, base_url="https://openrouter.ai/api/v1",
-            temperature=temperature, max_tokens=max_tokens or 1500,
-            request_timeout=request_timeout,
-        )))
-        model = get_secret("MODEL_NAME") or os.getenv("RESUME_AGENT_MODEL") or "deepseek/deepseek-chat"
-        # max_tokens matters for billing: without it the request reserves the model maximum
-        # (131072 on deepseek-chat), and OpenRouter rejects it with 402 when the balance cannot
-        # cover that reservation, even though the actual answer is a few hundred tokens.
-        out.append(("openrouter", ChatOpenAI(
-            model=model, api_key=or_key, base_url="https://openrouter.ai/api/v1",
-            temperature=temperature, max_tokens=max_tokens or 1500,
-            request_timeout=request_timeout,
-        )))
     return out
 
 
 def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
     """Return a chat model that fails over across providers.
 
-    Order: opencode zen (deepseek-v4.1-flash), Gemini free tier (gemini-2.5-flash),
-    OpenRouter free-tier model, then the paid OpenRouter model. With one key
-    configured this returns that provider directly; with more it returns a
-    wrapper that retries the next provider on errors like 429/401/timeouts.
+    Order: opencode zen (deepseek-v4.1-flash), then Gemini free tier
+    (gemini-2.5-flash). With one key configured this returns that provider
+    directly; with both it returns a wrapper that retries the next provider
+    on errors like 429/401/timeouts.
     OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
-    (gitignored) and have been the live provider since Nov 6 2026. One fix
-    worth knowing: "openrouter/free" is not a real model id.
+    (gitignored) and have been the live provider since Nov 6 2026.
     """
     cands = _llm_candidates(temperature=temperature, max_tokens=max_tokens,
                             request_timeout=request_timeout)
     if not cands:
-        raise RuntimeError("No LLM credentials: set OPENROUTER_API_KEY")
+        raise RuntimeError("No LLM credentials: set OPENCODE_GO_API_KEY or GEMINI_API_KEY")
     if len(cands) == 1:
         return cands[0][1]
     return FailoverChat(cands)
