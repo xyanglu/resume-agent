@@ -170,7 +170,7 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
     cc_key = get_secret("COMMANDCODE_API_KEY") or os.getenv("COMMANDCODE_API_KEY")
     if cc_key:
         out.append(("commandcode", ChatOpenAI(
-            model=get_secret("COMMANDCODE_MODEL") or "deepseek/deepseek-v4-flash",
+            model=get_secret("COMMANDCODE_MODEL") or "deepseek/deepseek-v4-flash-fast",
             api_key=cc_key,
             base_url="https://api.commandcode.ai/provider/v1",
             temperature=temperature,
@@ -856,11 +856,17 @@ def main():
                         answer = filtered
                         st.markdown(answer)
                 if ENABLE_VERIFIER and answer.strip():
-                    # Verification now runs on the evidence for this answer rather than
-                    # the whole resume, which is both faster and a smaller request.
+                    # Generic mode: verify against the lines that support this answer.
+                    # JD mode: verify against the whole resume (see below).
                     try:
                         from response_verifier import verify_qa_response, build_verification_context
-                        evidence = build_verification_context(user_input, answer, context)
+                        # JD mode: the judge gets the whole résumé. Keyword trimming
+                        # dropped supporting lines for true claims (Dec 22 JD pilot:
+                        # 8/10 revise), so a JD-attached answer skips the trim.
+                        if jd_entry:
+                            evidence = context
+                        else:
+                            evidence = build_verification_context(user_input, answer, context)
                         # Verdict cache: generation is stochastic, so the same question
                         # can regenerate an identical answer (and JD-attached answers
                         # bypass the answer cache entirely). The judge returns the same
