@@ -20,6 +20,12 @@ Return JSON only with this schema:
 
 Use "pass" only when all factual claims are supported. For "pass", corrected_response may be empty because the original draft will be retained. Use "revise" if any claim is unsupported, contradictory, or materially overstated.
 
+Evidence can include both a RESUME and a JOB DESCRIPTION. A claim about what the job requires is supported by the JOB DESCRIPTION; a claim about Yang's experience is supported by the RESUME.
+
+Dates and durations: trust the resume's own wording. If the resume says "two years building LLM systems since 2024" or a date range like 09/2024 to present, take that as given. Do not recompute or re-derive durations, and do not call the resume's own stated span unsupported because your arithmetic differs.
+
+Requirement grading: if the draft says a requirement is Met but explicitly names a sub-part the resume does not document, that is an acceptable honest answer, not a contradiction; do not revise for it. Revise only when the draft hides a missing requirement, claims evidence that is absent, or states something the evidence contradicts.
+
 QUESTION:
 {question}
 
@@ -50,7 +56,14 @@ def _parse_json_response(text: str) -> dict[str, Any]:
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
         text = "\n".join(lines).strip()
-    result = json.loads(text)
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        # Reasoning models sometimes wrap the object in prose or emit a raw
+        # newline inside a string; slice to the outer braces and relax strictness.
+        start, end = text.find("{"), text.rfind("}")
+        candidate = text[start:end + 1] if 0 <= start < end else text
+        result = json.loads(candidate, strict=False)
     if not isinstance(result, dict):
         raise ValueError("Verifier JSON must be an object")
     return result
