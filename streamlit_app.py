@@ -164,24 +164,23 @@ def get_secret(key, default=None):
         return os.getenv(key, default)
 
 def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
-    """Ordered (name, LLM) candidates: opencode zen first, then Gemini free tier."""
+    """Ordered (name, LLM) candidates: CommandCode first, then Gemini free tier,
+    then opencode zen as a last resort."""
     out = []
-    oc_key = get_secret("OPENCODE_GO_API_KEY") or os.getenv("OPENCODE_GO_API_KEY")
-    if oc_key:
-        # opencode subscription: needs an x-opencode-session header or it 400s.
-        out.append(("opencode", ChatOpenAI(
-            model=get_secret("OPENCODE_MODEL") or "deepseek-v4.1-flash",
-            api_key=oc_key,
-            base_url="https://opencode.ai/zen/go/v1",
+    cc_key = get_secret("COMMANDCODE_API_KEY") or os.getenv("COMMANDCODE_API_KEY")
+    if cc_key:
+        out.append(("commandcode", ChatOpenAI(
+            model=get_secret("COMMANDCODE_MODEL") or "deepseek/deepseek-v4-flash",
+            api_key=cc_key,
+            base_url="https://api.commandcode.ai/provider/v1",
             temperature=temperature,
             max_tokens=max_tokens or 2500,
             request_timeout=request_timeout,
-            default_headers={"x-opencode-session": str(uuid.uuid4()), "User-Agent": "opencode/1.0"},
         )))
     gm_key = get_secret("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
     if gm_key:
-        # Google AI Studio free tier: a second company in the chain, so an
-        # opencode outage or 429 doesn't take the app down. Unpaid quota:
+        # Google AI Studio free tier: a second company in the chain, so a
+        # CommandCode outage or 429 doesn't take the app down. Unpaid quota:
         # Google may use the content to improve products (AI Studio terms).
         # OpenRouter candidates were dropped 2026-12-21 after an offline eval:
         # the free nemotron model returned empty answers (reasoning ate the
@@ -194,23 +193,37 @@ def _llm_candidates(temperature=0.7, max_tokens=None, request_timeout=None):
             max_tokens=max_tokens or 1500,
             request_timeout=request_timeout,
         )))
+    oc_key = get_secret("OPENCODE_GO_API_KEY") or os.getenv("OPENCODE_GO_API_KEY")
+    if oc_key:
+        # opencode subscription: last resort. Its monthly usage limit can lock
+        # it for days (seen 2026-12-22), which is why it moved behind the
+        # other two candidates.
+        out.append(("opencode", ChatOpenAI(
+            model=get_secret("OPENCODE_MODEL") or "deepseek-v4.1-flash",
+            api_key=oc_key,
+            base_url="https://opencode.ai/zen/go/v1",
+            temperature=temperature,
+            max_tokens=max_tokens or 2500,
+            request_timeout=request_timeout,
+            default_headers={"x-opencode-session": str(uuid.uuid4()), "User-Agent": "opencode/1.0"},
+        )))
     return out
 
 
 def get_llm(temperature=0.7, max_tokens=None, request_timeout=None):
     """Return a chat model that fails over across providers.
 
-    Order: opencode zen (deepseek-v4.1-flash), then Gemini free tier
-    (gemini-2.5-flash). With one key configured this returns that provider
-    directly; with both it returns a wrapper that retries the next provider
-    on errors like 429/401/timeouts.
-    OPENCODE_GO_API_KEY + OPENCODE_MODEL live in .streamlit/secrets.toml
-    (gitignored) and have been the live provider since Nov 6 2026.
+    Order: CommandCode (deepseek/deepseek-v4-flash), then Gemini free tier
+    (gemini-2.5-flash), then opencode zen (deepseek-v4.1-flash). With one key
+    configured this returns that provider directly; with several it returns a
+    wrapper that retries the next provider on errors like 429/401/timeouts.
+    Keys live in .streamlit/secrets.toml (gitignored). CommandCode became the
+    primary on Dec 22 2026 after opencode's monthly usage limit locked it.
     """
     cands = _llm_candidates(temperature=temperature, max_tokens=max_tokens,
                             request_timeout=request_timeout)
     if not cands:
-        raise RuntimeError("No LLM credentials: set OPENCODE_GO_API_KEY or GEMINI_API_KEY")
+        raise RuntimeError("No LLM credentials: set COMMANDCODE_API_KEY, GEMINI_API_KEY or OPENCODE_GO_API_KEY")
     if len(cands) == 1:
         return cands[0][1]
     return FailoverChat(cands)
