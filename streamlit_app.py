@@ -860,11 +860,15 @@ def main():
                     # JD mode: verify against the whole resume (see below).
                     try:
                         from response_verifier import verify_qa_response, build_verification_context
-                        # JD mode: the judge gets the whole résumé. Keyword trimming
-                        # dropped supporting lines for true claims (Dec 22 JD pilot:
-                        # 8/10 revise), so a JD-attached answer skips the trim.
+                        # JD mode: the judge gets the whole résumé plus the job
+                        # description. Keyword trimming dropped lines supporting true
+                        # claims (Dec 22 JD pilot: 8/10 revise), and without the JD the
+                        # judge cannot check "the JD requires X" claims.
                         if jd_entry:
-                            evidence = context
+                            evidence = (
+                                "RESUME:\n" + context
+                                + "\n\nJOB DESCRIPTION:\n" + (jd_entry.get("description") or "")
+                            )
                         else:
                             evidence = build_verification_context(user_input, answer, context)
                         # Verdict cache: generation is stochastic, so the same question
