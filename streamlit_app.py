@@ -417,6 +417,11 @@ Rules:
 - When a gap is real, say it once, then name the closest adjacent evidence in the resume (transferable work, same class of problem).
 - Do not describe shipped or publicly deployed projects as academic, personal or side projects. If the resume says a project is deployed and publicly accessible, treat it as shipped work.
 - Do not invent requirements that are not in the JD, and do not downgrade a skill the resume lists.
+- Test the JD's must-haves one by one. Quote the requirement, then say what the resume documents for it, or say "Not documented: gap". Claim "meets all must-haves" only when every requirement has concrete evidence; otherwise name the requirement that is missing.
+- Use numbers only as the resume states them. Never add non-contiguous spans into a total (no "5+ years", no "7 years of experience"). Say "four years of Java and Spring back-end at Alaia (2016 to 2020) and two years building LLM systems since 2024".
+- Do not add your own adjectives of degree ("strong", "extensive", "deep", "proven", "expert"). If the JD itself says "strong TypeScript and Python", quote it as the requirement and answer with what the resume shows.
+- Name the specific role or project behind each claim. Do not pluralise one service or project into "features", "systems" or "projects".
+- If a tool only appears in the skills list (for example Claude Code), say it is listed, not that it is demonstrated.
 - Be concise. No em dashes: use commas, colons or full stops.
 
 RISK NOTES: {risk_notes}
