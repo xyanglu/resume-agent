@@ -64,7 +64,7 @@
         "Public chat agent that lets a recruiter evaluate my experience from the site itself, answering from a structured resume source instead of an email thread or a scheduling round-trip.",
         "Chroma retrieval plus a response verifier that blocks answers lacking supporting evidence, with per-session query caps and event-level analytics (session, verification status).",
         "Deployed in production at yangresume.work on a VPS behind a Cloudflare Tunnel; load tested at 20 concurrent requests with zero errors, p95 10.3s, 1.7 answers/sec, about 1,600 prompt tokens per answer.",
-        "Runs against a 99.5% monthly availability SLO: an external probe every minute from a second host, alerting plus a dead-man check, automated cold-standby takeover, a three-provider model failover chain, an error budget, and a documented runbook."
+        "Runs against a 99.5% monthly availability SLO: an external probe every minute from a second host, alerting plus a dead-man check, automated cold-standby takeover, a three-provider model failover chain, an error budget, and a documented runbook; measured 99.75%."
       ]
     },
     {
